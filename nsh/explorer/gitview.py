@@ -20,7 +20,7 @@ from .. import config
 from ..util import hangul
 from ..util.widgets import WheelScrollControl, visible_slice
 from ..util.width import text_width
-from . import fileops, git, model
+from . import bulkrename, fileops, git, model
 from .view import _git_action_label, _git_log_label
 
 
@@ -221,7 +221,9 @@ class GitView:
                 revert_item = (
                     _git_action_label("Git: Revert", revert_paths),
                     lambda paths=revert_paths: self.git_revert(paths))
-            # file ops on the whole selection (rename is single-file only)
+            # file ops on the whole selection; several files rename together
+            if len(self.selected) > 1:
+                items.append(("Bulk rename…         F2", self.rename_entry))
             items += [("Move to Trash        d", self.trash_entry),
                       ("Delete permanently   D", self.delete_entry)]
         elif cur is not None:
@@ -342,6 +344,9 @@ class GitView:
     # this flat list, so rename goes through the input dialog; everything ends
     # in refresh_git(), which rebuilds this list from the new status.
     def rename_entry(self):
+        if len(self.selected) > 1:
+            self.bulk_rename()
+            return
         entry = self.current()
         if entry is None:
             return
@@ -349,6 +354,23 @@ class GitView:
         self.app.open_input_dialog(
             "Rename", name, len(Path(name).stem),  # cursor before the extension
             lambda new: self._do_rename(entry, new))
+
+    def bulk_rename(self):
+        """Rename the selected files together (the explorer's bulk rename);
+        rows from different folders each stay in their own folder."""
+        targets = [path for path in self._targets() if os.path.lexists(path)]
+        if not targets:
+            self.app.set_message("nothing to rename — the selected files are gone")
+            return
+        self.app.open_bulk_rename(targets, self._bulk_rename_apply,
+                                  root=Path(self.app.cwd))
+
+    def _bulk_rename_apply(self, plan):
+        result = bulkrename.execute(plan)
+        n = len(result.done)
+        self.app.set_message(f"renamed {n} item{'s' if n != 1 else ''}")
+        self._show_operation_errors("Bulk rename", result.errors)
+        self._after_file_op()
 
     def _do_rename(self, entry, name):
         name = name.strip()

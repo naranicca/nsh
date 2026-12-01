@@ -149,6 +149,12 @@ STYLE_DEFAULTS = {
         "dialog.input": "bg:#303030 #ffffff",
         "dialog.button": "bg:#303030 #d0d0d0",
         "dialog.button.focus": "bg:#5fafff #000000 bold",
+        # bulk rename: an empty field's hint, unchanged rows / help text, the
+        # new names, and rows that cannot be renamed
+        "dialog.input.placeholder": "bg:#303030 #808080 italic",
+        "dialog.dim": "bg:#1c1c1c #808080",
+        "dialog.new": "bg:#1c1c1c #87ff87",
+        "dialog.error": "bg:#1c1c1c #ff5f5f bold",
         "frame.border": "#5f87af",
         "frame.label": "#87d7ff bold",
         # popup action menu. "menu" is the background; the unselected item rows

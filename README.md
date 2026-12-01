@@ -150,7 +150,7 @@ The action keys (everything below the navigation block) are remappable in
 | `Tab` | open the **action menu** (copy, rename, delete, git…) — drops from the cursor row, beside the filename |
 | `O` | **Open with…** — choose the program for the file(s) under the cursor (see [Open rules](#open-rules)) |
 | `y` / `x` / `p` | copy / cut / paste — the picked rows briefly flash; **paste lands in the directory at the cursor**. If a name already exists, choose overwrite, skip, or a new name. The clipboard is shared across tabs, so you can copy in one tab and paste in another |
-| `F2` / `i` | rename (inline) |
+| `F2` / `i` | rename (inline); with several entries selected, **bulk rename** them (see [Bulk rename](#bulk-rename)) |
 | `m` / `N` | new folder / new file — **created in the directory at the cursor** |
 | `d` | move to the platform Trash / Recycle Bin (asks to confirm) |
 | `D` | permanently delete (asks to confirm) |
@@ -186,6 +186,58 @@ while a file targets its containing directory — so in the tree view you act
 exactly where you're pointing. Paste is stricter: it only drops *inside* a
 directory you've already **expanded**; on a collapsed one it pastes into the
 container beside it, not into a folder you can't see into.
+
+#### Bulk rename
+
+Select several entries (`Space`, or `*` with a pattern such as `*.jpeg`) and
+press `F2` — or pick **Bulk rename…** from the `Tab` menu. A dialog shows the
+rename rules on top and a live `old → new` preview of every selected entry
+below; nothing is renamed until you press `↵`.
+
+| Field | What it does |
+| --- | --- |
+| Name | mask for the new name; `[N]` is the old name without its extension |
+| Ext | mask for the new extension; `[E]` is the old one (folders keep theirs) |
+| Find / Replace | replace **every** match in the name; an empty Replace deletes the match |
+| Regex / Match case / Include extension | Find is a Python regex (`\1` inserts group 1) / is case-sensitive / also sees the extension |
+| Case | lower, UPPER or Title case for the name and the extension separately |
+| Counter | start, step and zero-padded digits of `[C]` (empty digits: just wide enough for the largest number, so the names sort) |
+
+Mask tokens: `[N]` name, `[E]` extension, `[C]` counter. `[N]` and `[E]` take
+a **Python-style range**: 0-based, a negative position counts from the end, and
+— unlike Python — the last index is **included**: `[N2]` the character at index
+2, `[N-1]` the last one, `[N2:5]` indexes 2, 3, 4 and 5, `[N:2]` the first three,
+`[N2:]` from index 2 on, `[N-3:]` the last three, `[N0:-4]` everything **but**
+the last three. A range outside the name is simply shorter (or empty). `[C10+5:3]` is a counter with its own start, step and
+digits; `[[` / `]]` a literal bracket. Anything else is copied as is. For
+example:
+
+| Goal | Fields | Result |
+| --- | --- | --- |
+| change every extension | Ext `jpg` | `beach.jpeg` → `beach.jpg` |
+| lower-case the extensions | Case ext `lower` | `a.JPG` → `a.jpg`, `b.PNG` → `b.png` |
+| replace part of the name | Find `draft`, Replace `final` | `draft_report.txt` → `final_report.txt` |
+| delete part of the name | Find `IMG_`, Replace empty | `IMG_0001.jpg` → `0001.jpg` |
+| number in listing order | Name `[N]_[C]` | `a.txt`, `b.txt` → `a_1.txt`, `b_2.txt` |
+| drop the last 4 characters of every name | Name `[N0:-5]` | `report_2026.txt` → `report_.txt` |
+| prefix a padded number | Name `[C] [N]`, digits `3` | `intro.mp4` → `001 intro.mp4` |
+| reorder a date | Find `(\d\d)-(\d\d)-(\d{4})`, Replace `\3-\2-\1`, Regex | `report 28-11-2026.pdf` → `report 2026-11-28.pdf` |
+
+The counter follows the order of the listing, so sort first (`s`) to number by
+date or size. A row that cannot be renamed is marked `!` with the reason — an
+invalid name, two entries ending up with one name, or a name already taken by a
+file outside the selection — and `↵` refuses until no conflicts remain. Names
+may be swapped or rotated within the selection (`a` ↔ `b`, `1→2→3→4`), and a
+case-only change (`IMG.JPG` → `img.jpg`) works on Windows too: every entry first
+moves to a temporary name, then to its new one, and nothing is ever overwritten.
+
+`Ctrl+E` opens the new names in your editor, one per line, for changes no rule
+can express; saving the file loads its lines back into the preview (the rules
+reset, and still apply on top). The line count must match the selection.
+`Ctrl+R` starts over from the original names. `Tab` / `Shift+Tab` (or `↑`/`↓`)
+move between fields, `Space` toggles a checkbox or cycles a case, `PgUp` /
+`PgDn` scroll the preview, and `Esc` cancels. In [git mode](#git-mode) `F2` on a
+selection opens the same dialog; each file stays in its own folder.
 
 #### Archives
 
@@ -378,7 +430,9 @@ existing name). `Esc` / `q` closes it.
 untracked files — a change in a subdirectory shows as its full path (not a
 tree). `↑`/`↓` move, `Space` multi-selects, and the preview pane shows the file's
 diff (untracked files show their new content). `Tab` opens an action menu
-(stage / unstage — applied to the whole selection — commit, edit, branches).
+(stage / unstage — applied to the whole selection — commit, edit, branches);
+`F2` renames the cursor file, or bulk-renames the selection (see
+[Bulk rename](#bulk-rename)).
 There is no directory hierarchy, so `→`/`l` steps into the diff preview to
 scroll it (`h` or `Esc` returns to the list) while the other left/right keys are inert;
 `Ctrl+G` or `ESC` returns to the explorer, and jumping elsewhere (e.g. via a
@@ -741,6 +795,8 @@ nsh/
     gitview.py        git mode: flat changed-file list (Ctrl+G)
     logview.py        scoped directory/file history and commit actions
     fileops.py        copy / move / trash / delete / rename / mkdir (threaded)
+    bulkrename.py     bulk-rename rules (masks, find/replace, counter), checks, safe apply
+    bulkrename_view.py  the bulk-rename dialog: rule fields + live preview + editor
     preview.py        text/dir/hex/diff preview plus Sixel/iTerm2 inline images
     view.py           file-list rendering, navigation, multi-select, action menu
   search/
@@ -785,4 +841,3 @@ nsh/
   (bounded, invalidated on write) and every reader runs in a worker thread.
   Anything that needs a real directory — the shell's cwd, Git, tab restore —
   maps through `real_ancestor()` to the directory holding the archive.
-

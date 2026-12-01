@@ -200,7 +200,13 @@ async def trash(path) -> None:
 def rename(path, new_name: str) -> Path:
     path = Path(path)
     target = path.with_name(new_name)
-    if target.exists():
+    # On a case-insensitive file system (Windows, macOS) "README.TXT" ->
+    # "readme.txt" finds the entry itself at the target: that is a case change,
+    # not a collision. Only the same name in another case qualifies, so a link
+    # pointing at ``path`` is never mistaken for it and overwritten.
+    case_change = (new_name != path.name
+                   and new_name.casefold() == path.name.casefold())
+    if target.exists() and not (case_change and os.path.samefile(path, target)):
         raise FileExistsError(new_name)
     path.rename(target)
     return target

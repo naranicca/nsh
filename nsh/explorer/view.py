@@ -28,7 +28,7 @@ from ..util.menu import SEPARATOR
 from ..util.paths import human_size, shorten_home
 from ..util.widgets import WheelScrollControl, visible_slice
 from ..util.width import char_width, cut_to_width, pad_to_width, text_width
-from . import archive, fileops, git, model
+from . import archive, bulkrename, fileops, git, model
 
 SIZE_COL = 8
 
@@ -1103,7 +1103,12 @@ class ExplorerView:
         self.app.invalidate()
 
     def rename_entry(self):
-        """Begin editing the cursor row's name in place (no dialog)."""
+        """Begin editing the cursor row's name in place (no dialog).
+
+        With several items selected, rename them all at once instead."""
+        if len(self.selected) > 1:
+            self.bulk_rename()
+            return
         entry = self.current()
         if entry is None or entry.is_parent:
             return
@@ -1111,6 +1116,34 @@ class ExplorerView:
         self._rename_text = entry.name
         self._rename_pos = len(Path(entry.name).stem)  # before the extension
         self._renaming = True
+        self.app.invalidate()
+
+    def bulk_rename(self):
+        """Rename the selection (else the cursor entry) with rules and a live
+        preview; the counter follows the listing order."""
+        targets = [path for path in self._targets() if path.name not in ("", "..")]
+        if not targets:
+            return
+        if self._blocked_in_archive(targets, "bulk rename"):
+            return
+        self.app.open_bulk_rename(targets, self._bulk_rename_apply,
+                                  root=Path(self.cwd))
+
+    def _bulk_rename_apply(self, plan):
+        cursor = self.current()
+        result = bulkrename.execute(plan)
+        renamed = dict(result.done)
+        # keep the batch selected under its new names, so a follow-up action
+        # (move, compress, another rename) gets the same items
+        if self.selected:
+            self.selected = {renamed.get(path, path) for path in self.selected}
+        follow = renamed.get(cursor.path) if cursor is not None else None
+        self.refresh_listing(select_name=follow.name if follow else None)
+        n = len(result.done)
+        self.app.set_message(f"renamed {n} item{'s' if n != 1 else ''}")
+        self._show_operation_errors("Bulk rename", result.errors)
+        if result.done:
+            asyncio.ensure_future(self.app.refresh_git())
         self.app.invalidate()
 
     # -- inline rename editing ------------------------------------------------
@@ -1405,7 +1438,10 @@ class ExplorerView:
         if self.clipboard:
             items.append(("Paste", self.paste))
         if has_target:
-            items += [("Rename               F2", self.rename_entry),
+            # several items: F2 renames them together (rules + preview)
+            rename_label = ("Bulk rename…         F2" if len(self.selected) > 1
+                            else "Rename               F2")
+            items += [(rename_label, self.rename_entry),
                       ("Move to Trash        d", self.trash_entry),
                       ("Delete permanently   D", self.delete_entry)]
             # Python exposes chmod on every supported platform. Windows only
@@ -1640,7 +1676,7 @@ class ExplorerView:
         ("menu", "action menu (copy, rename, git…)"),
         ("open_with", "open with… (choose the program)"),
         ("copy", "copy"), ("cut", "cut"), ("paste", "paste"),
-        ("rename", "rename (also i)"), ("new_dir", "new folder"), ("new_file", "new file"),
+        ("rename", "rename (also i); several selected: bulk rename"), ("new_dir", "new folder"), ("new_file", "new file"),
         ("trash", "move to trash"), ("delete", "delete permanently"),
         ("bookmark", "bookmarks"), ("sort", "sort order"),
         ("find", "fuzzy find"),
@@ -1672,12 +1708,16 @@ class ExplorerView:
         return True
 
     def git_stage(self):
-        entry = self.current()
-        if entry is None or not self._require_repo():
+        """Stage / unstage every selected entry, else the cursor entry."""
+        targets = self._targets()
+        if not targets or not self._require_repo():
             return
+        status = self.app.git_status  # decide each toggle from one snapshot
 
         async def do():
-            await git.stage_toggle(entry.path, self.app.git_status, self.app.cwd)
+            for path in targets:
+                await git.stage_toggle(path, status, self.app.cwd)
+            self.selected.clear()
             await self.app.refresh_git()
         asyncio.ensure_future(do())
 

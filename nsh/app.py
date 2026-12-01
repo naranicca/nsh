@@ -38,6 +38,7 @@ from prompt_toolkit.mouse_events import MouseEventType
 from . import __version__, config, opener
 from .explorer import archive, git
 from .explorer.browse import BranchBrowser
+from .explorer.bulkrename_view import BulkRenameDialog
 from .explorer.preview import PreviewView
 from .notes.view import NotesView
 from .network import backend as remote
@@ -281,6 +282,8 @@ class NshApp:
         self.progress_dialog = ProgressDialog(self._dialog_closed)
         # browse a git branch's file tree (from the branch action menu)
         self.branch_browser = BranchBrowser(self)
+        # rename a whole selection at once (rules + live preview)
+        self.bulk_rename = BulkRenameDialog(self)
 
         self.application = self._build_application()
 
@@ -689,8 +692,9 @@ class NshApp:
         find_open = Condition(lambda: self.find_dialog.active)
         chmod_open = Condition(lambda: self.chmod_dialog.active)
         progress_open = Condition(lambda: self.progress_dialog.active)
+        bulk_open = Condition(lambda: self.bulk_rename.active)
         overlay_open = (confirm_open | choice_open | menu_open | dialog_open | about_open
-                        | find_open | chmod_open | progress_open)
+                        | find_open | chmod_open | progress_open | bulk_open)
 
         kb = KeyBindings()
 
@@ -1151,6 +1155,7 @@ class NshApp:
                 Float(content=self.chmod_dialog.container),
                 Float(content=self.progress_dialog.container),
                 Float(content=self.branch_browser.container),
+                Float(content=self.bulk_rename.container),
             ],
         )
 
@@ -2260,10 +2265,15 @@ class NshApp:
             # the archive has no way to take the result back
             self.set_message("cannot edit inside an archive — extract it first")
             return
-        editor = (self.settings.get("editor") or os.environ.get("EDITOR")
-                  or os.environ.get("VISUAL")
-                  or ("notepad" if os.name == "nt" else "vi"))
-        asyncio.ensure_future(self.runner.run_in_term(f'{editor} "{path}"'))
+        asyncio.ensure_future(
+            self.runner.run_in_term(f'{self.editor_command()} "{path}"'))
+
+    def editor_command(self):
+        """The text editor command: the nshrc ``[general] editor`` setting,
+        then $EDITOR / $VISUAL, then notepad on Windows and vi elsewhere."""
+        return (self.settings.get("editor") or os.environ.get("EDITOR")
+                or os.environ.get("VISUAL")
+                or ("notepad" if os.name == "nt" else "vi"))
 
     def _cleanup_archive_temp(self):
         """Delete the copies made to open files out of archives."""
@@ -2610,6 +2620,14 @@ class NshApp:
         self.application.layout.focus(self.chmod_dialog.control)
         self.invalidate()
 
+    def open_bulk_rename(self, paths, on_apply, root=None):
+        """Open the bulk-rename dialog over ``paths`` (in listing order);
+        ``on_apply(plan)`` carries out the conflict-free plan Enter accepts."""
+        self._capture_dialog_focus()
+        self.bulk_rename.open(paths, on_apply, root=root)
+        self.application.layout.focus(self.bulk_rename.control)
+        self.invalidate()
+
     def open_branch_browser(self, rev):
         """Open the read-only file-tree browser for branch (or ref) ``rev``."""
         self.branch_browser.open(rev)
@@ -2894,7 +2912,8 @@ class NshApp:
         return (self.menu.active or self.dialog.active or self.confirm_dialog.active
                 or self.choice_dialog.active
                 or self.about_dialog.active or self.find_dialog.active
-                or self.chmod_dialog.active or self.progress_dialog.active)
+                or self.chmod_dialog.active or self.progress_dialog.active
+                or self.bulk_rename.active)
 
     def _zoom_active(self):
         """Zoom only reshapes a split that's actually on screen: the explorer,
