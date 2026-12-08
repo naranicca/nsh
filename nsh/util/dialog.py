@@ -408,7 +408,9 @@ class ProgressDialog:
                   if self.total else f"{self.done} bytes")
         return [
             ("class:dialog", " " + cut_to_width(self.label, WIDTH - 2) + "\n"),
-            ("class:shell.elapsed.ok", " [" + "=" * filled),
+            ("class:dialog", " "),
+            ("class:shell.queued", "["),
+            ("class:shell.elapsed.ok", "=" * filled),
             ("class:shell.queued", "-" * (width - filled) + "]\n"),
             ("class:dialog", " " + amount),
         ]

@@ -213,7 +213,8 @@ class RemoteShellView:
         bar_width = max(8, min(30, columns - text_width(details) - 3))
         filled = min(bar_width, int(ratio * bar_width))
         return [
-            ("class:shell.elapsed.ok", "[" + "=" * filled),
+            ("class:shell.queued", "["),
+            ("class:shell.elapsed.ok", "=" * filled),
             ("class:shell.queued", "-" * (bar_width - filled) + "]"),
             ("class:shell.output", details),
         ]
