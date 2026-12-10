@@ -42,6 +42,8 @@ from .explorer.bulkrename_view import BulkRenameDialog
 from .explorer.preview import PreviewView
 from .notes.view import NotesView
 from .network import backend as remote
+from .network import history as network_history
+from .network.connect_dialog import ConnectDialog
 from .network.shell import RemoteShellView
 from .network.view import NetworkView
 from .preferences.view import PreferencesView
@@ -284,6 +286,7 @@ class NshApp:
         self.branch_browser = BranchBrowser(self)
         # rename a whole selection at once (rules + live preview)
         self.bulk_rename = BulkRenameDialog(self)
+        self.connect_dialog = ConnectDialog(self)
 
         self.application = self._build_application()
 
@@ -693,8 +696,10 @@ class NshApp:
         chmod_open = Condition(lambda: self.chmod_dialog.active)
         progress_open = Condition(lambda: self.progress_dialog.active)
         bulk_open = Condition(lambda: self.bulk_rename.active)
+        connect_open = Condition(lambda: self.connect_dialog.active)
         overlay_open = (confirm_open | choice_open | menu_open | dialog_open | about_open
-                        | find_open | chmod_open | progress_open | bulk_open)
+                        | find_open | chmod_open | progress_open | bulk_open
+                        | connect_open)
 
         kb = KeyBindings()
 
@@ -1156,6 +1161,7 @@ class NshApp:
                 Float(content=self.progress_dialog.container),
                 Float(content=self.branch_browser.container),
                 Float(content=self.bulk_rename.container),
+                Float(content=self.connect_dialog.container),
             ],
         )
 
@@ -2913,7 +2919,7 @@ class NshApp:
                 or self.choice_dialog.active
                 or self.about_dialog.active or self.find_dialog.active
                 or self.chmod_dialog.active or self.progress_dialog.active
-                or self.bulk_rename.active)
+                or self.bulk_rename.active or self.connect_dialog.active)
 
     def _zoom_active(self):
         """Zoom only reshapes a split that's actually on screen: the explorer,
@@ -3027,7 +3033,7 @@ class NshApp:
         network_item = (
             ("Network: Disconnect", network.disconnect)
             if network is not None and network.connected
-            else ("Network", self.open_network_menu)
+            else ("Network...", self.open_network_dialog)
         )
         status = getattr(self, "git_status", None)
         git_item = None
@@ -3134,23 +3140,6 @@ class NshApp:
         self.invalidate()
 
     # -- remote connections --------------------------------------------------
-    def open_network_menu(self):
-        import importlib.util
-        ssh_available = importlib.util.find_spec("paramiko") is not None
-        items = [
-            (("Connect SFTP (SSH)"),
-             (lambda: self._network_target("sftp") if ssh_available
-              else self._confirm_network_install())),
-            ("Connect FTP", lambda: self._network_target("ftp")),
-        ]
-        if self.networkview.connected:
-            items += [
-                (SEPARATOR, None),
-                ("Open current connection", lambda: self.switch_mode(NETWORK)),
-                ("Disconnect", self.networkview.disconnect),
-            ]
-        self.open_menu("Network", items)
-
     def _confirm_network_install(self):
         """Offer to install the optional SSH dependency in the active venv."""
         self.confirm(
@@ -3204,35 +3193,31 @@ class NshApp:
             return
         self.switch_mode(REMOTE_SHELL)
 
-    def _network_target(self, protocol):
-        example = (state.get("network_sftp_target", "user@host:22/")
-                   if protocol == "sftp" else "user@host:21/")
-        if not isinstance(example, str) or not example:
-            example = ("user@host:22/" if protocol == "sftp"
-                       else "user@host:21/")
-        self.open_input_dialog(
-            f"{protocol.upper()} target", example, len(example),
-            lambda target: (self._network_sftp_route(target)
-                            if protocol == "sftp"
-                            else self._network_password(protocol, target)))
+    def open_network_dialog(self, protocol=None, target=None, jump=None,
+                            focus=None, note=""):
+        """One dialog for protocol, target, jump host and password, with the
+        past connections to pick from. Unspecified fields start from the most
+        recent connection."""
+        entries = network_history.load()
+        last = entries[0] if entries else {}
+        self._capture_dialog_focus()
+        self.connect_dialog.open(
+            self._network_connect, entries, network_history.save,
+            protocol=protocol or last.get("protocol", "sftp"),
+            target=last.get("target", "") if target is None else target,
+            jump=last.get("jump", "") if jump is None else jump,
+            focus=focus, note=note)
+        self.application.layout.focus(self.connect_dialog.control)
+        self.invalidate()
 
-    def _network_sftp_route(self, target):
-        if remote.has_configured_proxy(target):
-            self._network_password("sftp", target)
-        else:
-            self._network_jump(target)
-
-    def _network_jump(self, target):
-        self.open_input_dialog(
-            "Jump host (blank uses ~/.ssh/config)", "", 0,
-            lambda jump: self._network_password("sftp", target, jump.strip()))
-
-    def _network_password(self, protocol, target, jump=None):
-        self.open_input_dialog(
-            "Password (blank uses SSH key/anonymous)", "", 0,
-            lambda password: self.networkview.connect(
-                protocol, target, password, jump=jump),
-            password=True)
+    def _network_connect(self, protocol, target, jump, password):
+        if protocol == "sftp":
+            import importlib.util
+            if importlib.util.find_spec("paramiko") is None:
+                self._confirm_network_install()
+                return
+        self.networkview.connect(protocol, target, password,
+                                 jump=jump or None)
 
     # -- input dialog ---------------------------------------------------------
     def open_input_dialog(self, title, text, cursor, on_accept,

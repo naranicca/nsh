@@ -16,12 +16,12 @@ from prompt_toolkit.mouse_events import MouseButton, MouseModifier
 from .. import config
 from ..explorer.model import natural_key
 from ..explorer.fileops import unique_target
-from ..util import state
 from ..util.aio import run_in_thread
 from ..util.paths import human_size
 from ..util.widgets import WheelScrollControl, visible_slice
 from ..util.width import pad_to_width, text_width
 from . import backend as remote
+from . import history
 
 
 SIZE_COL = 8
@@ -159,8 +159,7 @@ class NetworkView:
                 # keypress can enter the remote shell on the same event-loop turn.
                 self.busy = False
                 self.app.switch_mode("network")
-                if protocol == "sftp":
-                    state.set("network_sftp_target", target)
+                history.remember(protocol, target, jump)
                 self.app.set_message(f"connected: {self.location}")
             except remote.HostKeyRequired as exc:
                 label = (f"Trust {exc.hostname} {exc.key_type} host key? "
@@ -174,7 +173,10 @@ class NetworkView:
                 )
             except remote.AuthenticationFailed:
                 self.app.set_message("authentication failed; enter password again")
-                self.app._network_password(protocol, target, jump)
+                self.app.open_network_dialog(
+                    protocol=protocol, target=target, jump=jump or "",
+                    focus="password",
+                    note="authentication failed - enter the password again")
             except Exception as exc:  # noqa: BLE001 - surfaced in status bar
                 self.app.set_message(f"connection failed: {exc}")
             finally:

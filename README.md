@@ -68,7 +68,7 @@ pip install -e ".[network]"
 ```
 
 If Paramiko is not installed, nsh remains usable for local files and shell
-commands. The **F10 → Network** menu offers to run this installation command
+commands. The **F10 → Network** dialog offers to run this installation command
 when SSH support is first requested; FTP remains available independently.
 
 The `-e` (editable) install puts an **`nsh` command on your PATH** that runs from
@@ -538,7 +538,7 @@ returns to the originating view.
 
 Network mode places the active local explorer pane on the left and an FTP or
 SSH-SFTP directory tree on the right. Open **F10 → Network** from the local pane
-you want to use as the transfer endpoint, then choose a connection type. Both
+you want to use as the transfer endpoint; the **Connect** dialog opens. Both
 directories remain visible while files are transferred between them. Searching
 with `/` in the local pane returns to the same Network layout and keeps the
 remote connection visible; remote search likewise restores remote focus.
@@ -561,14 +561,23 @@ files@example.com:21/incoming         # FTP
 internal-server/projects              # SSH alias + initial path
 ```
 
+Everything is entered in a single **Connect** dialog: the type (SFTP or FTP,
+switched with Space or the arrow keys), the target, the SFTP jump host and the
+password. Press `Enter` in any field (or click **Connect**) and nsh connects at
+once; `Tab`/`Shift+Tab` or `↑`/`↓` move between fields and `Esc` cancels.
+
 SFTP defaults to port 22 and the current operating-system user; FTP defaults
-to port 21 and anonymous login. The password dialog is masked and cleared as
-soon as it closes. Leave the SFTP password blank to use `IdentityFile` entries,
+to port 21 and anonymous login. The password field is masked and cleared as
+soon as the dialog closes. Leave the SFTP password blank to use `IdentityFile` entries,
 your SSH agent, or Paramiko's normal private-key discovery. Leave an anonymous
 FTP password blank to use `anonymous@`.
 
-After a successful SFTP connection, its target (never its password) is saved in
-the UI state and prefilled the next time the SFTP connection dialog opens.
+Every successful connection (SFTP or FTP) is saved in the UI state as type,
+target and jump host - never the password - and listed under **recent** in the
+dialog, newest first (20 at most). Moving over an entry fills the fields,
+`Enter` connects, and `Delete` forgets it; the dialog opens with the most
+recent connection already filled in, so reconnecting is `F10 → Network...` →
+`Enter` plus the password if one is needed.
 
 #### SSH config and jump hosts
 
@@ -588,7 +597,7 @@ Host internal
     ProxyJump bastion
 ```
 
-Choose SFTP and enter `internal/var/www` as the target. At the next prompt,
+Choose SFTP and enter `internal/var/www` as the target. In the same dialog,
 leave **Jump host** empty: nsh reads `ProxyJump bastion` from the config and
 opens the final SFTP session through an SSH `direct-tcpip` channel.
 
@@ -607,8 +616,7 @@ and `%r` are expanded by the SSH config parser, and any proxy process is closed
 when the connection ends or fails. You may enter either the `Host` alias or its
 literal `HostName` in nsh; when exactly one matching alias defines proxy
 routing, nsh applies that alias's `ProxyJump` or `ProxyCommand` automatically.
-When this routing is detected after entering the SFTP target, nsh skips the
-redundant **Jump host** dialog and proceeds directly to authentication.
+Leaving **Jump host** empty is all that is needed for such aliases.
 
 Every SSH host key is checked independently against the user's system
 `known_hosts`. On first connection nsh shows the key type and SHA256 fingerprint
@@ -617,8 +625,8 @@ for approval; verify it with the server owner. An approved key is saved to
 an existing entry is still rejected without an approval prompt. A password
 entered in nsh is available as an authentication fallback for the destination
 and every jump host, while per-host keys and the SSH agent remain preferred
-alternatives. If authentication is rejected, nsh preserves the target and jump
-route and asks only for the password again.
+alternatives. If authentication is rejected, nsh reopens the dialog with the
+target and jump route kept and the cursor on the password field.
 
 #### Browsing and file operations
 
@@ -698,7 +706,7 @@ does not prevent disconnecting. Connection/transfer errors remain visible in
 the status bar.
 
 Disconnect deliberately has no single-key shortcut. While connected, the F10
-menu replaces `Network` with `Network: Disconnect`; choose it, or use `Disconnect` from
+menu replaces `Network...` with `Network: Disconnect`; choose it, or use `Disconnect` from
 the `Tab` remote-actions menu, and approve the confirmation prompt. The `2` key
 is disabled while this fixed local/remote
 layout is open, so it cannot alter the hidden local explorer split.
@@ -774,6 +782,8 @@ nsh/
     backend.py         FTP/SFTP connection and remote filesystem operations
     view.py            remote browser, transfers and action bindings
     shell.py           command shell over the active SSH connection
+    connect_dialog.py  the single connect dialog: type, target, jump host, password, history
+    history.py         saved connections (never passwords) in the UI state
   preferences/
     view.py            searchable variables/colors/shortcuts editor
   notes/
@@ -788,6 +798,7 @@ nsh/
     aio.py            run_in_thread (asyncio.to_thread backport for 3.7/3.8)
     widgets.py        mouse-wheel-aware control
     menu.py           reusable popup action menu
+    fields.py         single-line text field (cursor, mask) shared by dialogs
   explorer/
     model.py          os.scandir directory listing (archive members too)
     archive.py        zip/tar/gz read, create, extract and in-place rename
