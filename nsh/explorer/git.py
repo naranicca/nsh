@@ -45,6 +45,9 @@ class GitStatus:
     has_commits: bool = False   # HEAD points at a commit (not an unborn branch)
     has_stash: bool = False     # the stash stack is non-empty
     in_progress: Optional[str] = None  # "merge"/"rebase"/"cherry-pick"/"revert" or None
+    # Paths with a deletion in the index or working tree. Keep the M/S
+    # classification separately so staging and unstaging still work as before.
+    deleted_paths: set = field(default_factory=set)
 
     @property
     def dirty(self) -> bool:
@@ -364,7 +367,7 @@ def _parse_porcelain_v2(status, output):
                 code = "S" if y == "." else "M"
             else:
                 code = "M"
-            _add_v2_path(status, path, code)
+            _add_v2_path(status, path, code, deleted="D" in xy and code != "C")
         elif line.startswith("2 "):
             fields = line.split(" ", 9)
             if len(fields) <= 9:
@@ -377,14 +380,16 @@ def _parse_porcelain_v2(status, output):
                 code = "S" if y == "." else "M"
             else:
                 code = "M"
-            _add_v2_path(status, path, code)
+            _add_v2_path(status, path, code, deleted="D" in xy and code != "C")
 
 
-def _add_v2_path(status, path, code, is_dir_entry=False):
+def _add_v2_path(status, path, code, is_dir_entry=False, deleted=False):
     path = path.strip().strip('"')
     abspath = status.root / path.rstrip("/")
     status.add_file(abspath, code)
     status.entries.append((abspath, code))
+    if deleted:
+        status.deleted_paths.add(norm(abspath))
     if code == "?" and is_dir_entry:
         status.untracked_dirs.add(norm(abspath))
 

@@ -18,6 +18,7 @@ from prompt_toolkit.mouse_events import MouseButton, MouseModifier
 
 from .. import config
 from ..util import hangul
+from ..util.paths import norm
 from ..util.widgets import WheelScrollControl, visible_slice
 from ..util.width import text_width
 from . import bulkrename, fileops, git, model
@@ -25,12 +26,13 @@ from .view import _git_action_label, _git_log_label
 
 
 class GitEntry:
-    __slots__ = ("path", "code", "rel")
+    __slots__ = ("path", "code", "rel", "deleted")
 
-    def __init__(self, path, code, rel):
+    def __init__(self, path, code, rel, deleted=False):
         self.path = path   # absolute Path (original case)
         self.code = code   # porcelain class: M / S / ? / C
         self.rel = rel     # display path, relative to the cwd
+        self.deleted = deleted
 
 
 class GitView:
@@ -76,7 +78,9 @@ class GitView:
                     rel = os.path.relpath(str(abspath), cwd)
                 except ValueError:  # e.g. a different drive on Windows
                     rel = str(abspath)
-                entries.append(GitEntry(abspath, code, rel.replace(os.sep, "/")))
+                entries.append(GitEntry(
+                    abspath, code, rel.replace(os.sep, "/"),
+                    deleted=norm(abspath) in gs.deleted_paths))
             # tracked changes first, untracked ('?') last; each group by path
             entries.sort(key=lambda e: (e.code == "?", e.rel))
         self.entries = entries
@@ -126,7 +130,7 @@ class GitView:
             on = i == self.cursor
             sel = e.path in self.selected
             mstyle = config.GIT_STYLE.get(e.code, "")
-            symbol = config.GIT_SYMBOL.get(e.code, " ")
+            symbol = "D" if e.deleted else config.GIT_SYMBOL.get(e.code, " ")
             name_style = "class:explorer.selected" if sel else "class:explorer.file"
             result += [
                 (self._cur("class:explorer.selected" if sel else "", on),

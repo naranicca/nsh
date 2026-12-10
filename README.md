@@ -433,6 +433,9 @@ diff (untracked files show their new content). `Tab` opens an action menu
 (stage / unstage — applied to the whole selection — commit, edit, branches);
 `F2` renames the cursor file, or bulk-renames the selection (see
 [Bulk rename](#bulk-rename)).
+After deletion, untracked files disappear from the list and tracked files are
+marked `D` util the deletion is committed or reverted. The marker keeps the
+usual staged or unstaged color.
 There is no directory hierarchy, so `→`/`l` steps into the diff preview to
 scroll it (`h` or `Esc` returns to the list) while the other left/right keys are inert;
 `Ctrl+G` or `ESC` returns to the explorer, and jumping elsewhere (e.g. via a
