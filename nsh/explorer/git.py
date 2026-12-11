@@ -5,9 +5,9 @@ never blocks while status is computed for a large repository.
 """
 import asyncio
 import os
+import shlex
 import sys
 import stat as stat_module
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
@@ -818,41 +818,18 @@ async def rebase_base(commit, cwd):
     return commit + "~1" if await _has_parent(commit, cwd) else "--root"
 
 
-# Editors driving a non-interactive rebase: one rewrites the todo list, the
-# other supplies the new message. Invoked as "<python> <script> <file>"; the
-# message is passed through the NSH_REBASE_MSG environment variable. They must
-# use forward slashes — git runs them through its shell, which mangles
-# backslashes on Windows.
-_SEQ_SCRIPT = (
-    "import sys\n"
-    "p = sys.argv[1]\n"
-    "lines = open(p, encoding='utf-8').read().splitlines()\n"
-    "out, done = [], False\n"
-    "for ln in lines:\n"
-    "    if not done and ln.startswith('pick '):\n"
-    "        ln = 'reword ' + ln[5:]; done = True\n"
-    "    out.append(ln)\n"
-    "open(p, 'w', encoding='utf-8').write('\\n'.join(out) + '\\n')\n"
-)
-_MSG_SCRIPT = (
-    "import os, sys\n"
-    "open(sys.argv[1], 'w', encoding='utf-8').write(os.environ['NSH_REBASE_MSG'])\n"
-)
-
-
 def _rebase_env(message):
-    """Environment + helper-script paths for a scripted, non-interactive rebase."""
-    tmp = Path(tempfile.gettempdir())
-    seq = tmp / "nsh_rebase_seq.py"
-    msg = tmp / "nsh_rebase_msg.py"
-    seq.write_text(_SEQ_SCRIPT, encoding="utf-8")
-    msg.write_text(_MSG_SCRIPT, encoding="utf-8")
-    py = sys.executable.replace("\\", "/")
-    sp = str(seq).replace("\\", "/")
-    mp = str(msg).replace("\\", "/")
+    """Environment for a scripted, non-interactive rebase."""
+    # Git interprets editor commands with its shell, including on Windows.
+    executable = shlex.quote(Path(sys.executable).as_posix())
+    if getattr(sys, "frozen", False):
+        editor = f"{executable} --internal-rebase-editor"
+    else:
+        script = Path(__file__).resolve().with_name("_rebase_editor.py")
+        editor = f"{executable} {shlex.quote(script.as_posix())}"
     env = dict(os.environ)
-    env["GIT_SEQUENCE_EDITOR"] = f'"{py}" "{sp}"'
-    env["GIT_EDITOR"] = f'"{py}" "{mp}"'
+    env["GIT_SEQUENCE_EDITOR"] = f"{editor} sequence"
+    env["GIT_EDITOR"] = f"{editor} message"
     env["NSH_REBASE_MSG"] = message
     return env
 

@@ -53,6 +53,44 @@ keyboard- and mouse-driven interface.
 
 ## Install / run
 
+### Release installers
+
+Published GitHub releases include installers with Python, Paramiko (SSH/SFTP),
+and Pillow (image previews) bundled.
+
+| Platform | Installer | Run after installation |
+| --- | --- | --- |
+| Windows x64 | `*-windows-x64.exe` | Open **nsh** from Start, or run `%LOCALAPPDATA%\Programs\nsh\nsh.exe` in Command Prompt |
+| macOS Apple Silicon / Intel | `*-macos-arm64.pkg` / `*-macos-x64.pkg` | Run `nsh` in Terminal (`/usr/local/bin/nsh`) |
+| Debian-family Linux x64 with glibc 2.35+ | `*-linux-amd64.deb` | Run `sudo apt install ./nsh-<version>-linux-amd64.deb`, then `nsh` |
+
+Windows and macOS installers are unsigned. Windows SmartScreen or macOS
+Gatekeeper may flag the installer. Linux packages are built on Ubuntu 22.04.
+Git features use the system Git executable.
+
+### Build installers
+
+Run **Actions → Release installers → Run workflow** to build and test all four
+installers in parallel. Download them from the run's artifacts. Pushing a tag
+like `v1.1.0` builds the same installers and attaches them to a draft GitHub
+release after all four builds pass. Review the draft and publish it from
+GitHub. The tag must match the versions in `pyproject.toml` and
+`nsh/__init__.py`.
+
+To build one installer locally, use a fresh Python 3.11+ virtual environment
+on the target OS and architecture. Install Inno Setup 6 on Windows, use
+`pkgbuild` on macOS, or run on Ubuntu 22.04 with `dpkg-deb` for a Linux build
+matching the workflow. The macOS workflow builds and tests on macOS 15.
+
+```sh
+python -m pip install ".[images,network]" "PyInstaller==6.22.3"
+python scripts/build_release.py
+```
+
+The installer is written to `release-dist/`.
+
+### Install from source
+
 Requires Python 3.7+.
 
 ```sh
