@@ -106,14 +106,14 @@ once and the process working directory follows the active tab.
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+T` | new tab (a fresh explorer at the current directory) |
+| `Ctrl+T` | open a new tab immediately to the right of the active tab |
 | `Ctrl+W` | close the current tab |
 | `F2` (in shell) | set or clear the current tab's custom name |
 | `F7` / `F8`, `Alt+←` / `Alt+→` | previous / next tab |
 
 These work from both the explorer and the command line. The tab bar is also
 clickable: click a tab to switch to it, double-click it to close it, and click
-the **`+`** button at its right end to open a new tab. The two-pane view (`2`) is
+the **`+`** button to open a new tab at the end. The two-pane view (`2`) is
 per-tab, so one tab can be split while another shows a single pane.
 Unless renamed with `F2`, a tab is named after its current directory and the
 name follows directory changes (and the active pane in a two-pane tab). Clearing

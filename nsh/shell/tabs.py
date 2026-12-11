@@ -191,8 +191,9 @@ class ShellTabs:
         session.mode = mode if mode is not None else EXPLORER
         return session
 
-    def new_session(self) -> ShellView:
+    def new_session(self, *, at_end=False) -> ShellView:
         """Create a tab at the current directory, make it active, and return it.
+        Insert after the active tab unless the tab bar's + button requests the end.
         Its explorer panes are loaded and the app follows the new tab (cwd,
         preview, git status and focus). The new tab opens in the mode you're in
         now (explorer / shell / git) so Ctrl+T keeps your workflow. Opened from
@@ -206,7 +207,7 @@ class ShellTabs:
         session = self._new_tab(self.app.cwd, mode)
         for ex in session.explorers:
             ex.load()
-        insert_at = self.active + 1  # next to the tab it was opened from
+        insert_at = len(self.sessions) if at_end else self.active + 1
         self.sessions.insert(insert_at, session)
         self.active = insert_at
         self.app._after_tab_switch()
@@ -327,7 +328,7 @@ class ShellTabs:
         for start, end, idx in self._tab_spans:
             if start <= x < end:
                 if idx == NEW_TAB:
-                    self.new_session()
+                    self.new_session(at_end=True)
                 elif self.app.double_click(("shelltab",), idx):
                     self.request_close(self.sessions[idx])
                 else:
@@ -344,7 +345,7 @@ class ShellTabs:
         for start, end, idx in self._tab_spans:
             if start <= x < end:
                 if idx == NEW_TAB:
-                    self.new_session()
+                    self.new_session(at_end=True)
                 elif self.app.double_click(("shelltab",), idx):
                     self.request_close(self.sessions[idx])
                 else:
