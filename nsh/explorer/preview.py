@@ -33,10 +33,11 @@ READ_BYTES = 64 * 1024   # cap how much of a file we pull in for preview
 MAX_LINES = 400
 MAX_DIR_ITEMS = 300
 HEX_BYTES = 256
-SIXEL_COLORS = 64
+SIXEL_COLORS = 256
 MAX_SIXEL_CACHE = 8
 CELL_PIXEL_WIDTH = 8
 CELL_PIXEL_HEIGHT = 16
+ESCAPE_STYLE = "[ZeroWidthEscape]"
 
 
 def sixel_supported():
@@ -83,6 +84,19 @@ def _sixel_run(values):
     return "".join(out)
 
 
+def _quantize(rgb):
+    """Reduce ``rgb`` to a SIXEL_COLORS palette image, dithered.
+
+    Sixel cannot do true colour, so plain nearest-colour quantizing turns smooth
+    gradients into visible bands. Dithering against an adaptive palette trades
+    the bands for fine noise that reads as the original tone."""
+    from PIL import Image
+    quantize = getattr(Image, "Quantize", Image)
+    dither = getattr(Image, "Dither", Image)
+    palette = rgb.quantize(colors=SIXEL_COLORS, method=quantize.MEDIANCUT)
+    return rgb.quantize(palette=palette, dither=dither.FLOYDSTEINBERG)
+
+
 def encode_sixel(path, columns, rows):
     """Return a pane-sized Sixel DCS string, or ``None`` without Pillow."""
     try:
@@ -106,7 +120,7 @@ def encode_sixel(path, columns, rows):
                      else alpha_image.getdata())
         rgb = Image.new("RGB", rgba.size, (0, 0, 0))
         rgb.paste(rgba, mask=rgba.getchannel("A"))
-        quantized = rgb.quantize(colors=SIXEL_COLORS)
+        quantized = _quantize(rgb)
         indices = list(quantized.get_flattened_data()
                        if hasattr(quantized, "get_flattened_data")
                        else quantized.getdata())
@@ -123,26 +137,31 @@ def encode_sixel(path, columns, rows):
             continue
         red, green, blue = palette[offset:offset + 3]
         output.append(
-            f"#{color};2;{red * 100 // 255};{green * 100 // 255};"
-            f"{blue * 100 // 255}")
+            f"#{color};2;{(red * 100 + 127) // 255};{(green * 100 + 127) // 255};"
+            f"{(blue * 100 + 127) // 255}")
 
     for top in range(0, height, 6):
+        # one pass over the band's pixels: colour -> per-column six-bit mask
+        masks = {}
+        for bit in range(min(6, height - top)):
+            base = (top + bit) * width
+            weight = 1 << bit
+            for x in range(width):
+                pos = base + x
+                if alpha[pos] >= 16:
+                    color = indices[pos]
+                    column = masks.get(color)
+                    if column is None:
+                        column = masks[color] = [0] * width
+                    column[x] |= weight
         planes = []
         for color in used:
-            values = []
-            last_nonzero = -1
-            for x in range(width):
-                bits = 0
-                for bit in range(6):
-                    y = top + bit
-                    if y >= height:
-                        continue
-                    pos = y * width + x
-                    if alpha[pos] >= 16 and indices[pos] == color:
-                        bits |= 1 << bit
-                values.append(bits)
-                if bits:
-                    last_nonzero = x
+            values = masks.get(color)
+            if values is None:
+                continue
+            last_nonzero = width - 1
+            while last_nonzero >= 0 and not values[last_nonzero]:
+                last_nonzero -= 1
             if last_nonzero >= 0:
                 planes.append(f"#{color}" + _sixel_run(
                     values[:last_nonzero + 1]))
@@ -345,6 +364,9 @@ class PreviewView:
         limit = max(1, first_width)
         rest = max(1, rest_width)
         for style, text in line:
+            if style == ESCAPE_STYLE:
+                cur.append((style, text))   # terminal escape: no width, never split
+                continue
             text = text.replace("\n", "")
             while text:
                 seg = cut_to_width(text, limit - used)
@@ -500,7 +522,7 @@ class PreviewView:
     def _row_count(line, width):
         if width <= 0:
             return 1
-        used = sum(text_width(t) for _, t in line)
+        used = sum(text_width(t) for s, t in line if s != ESCAPE_STYLE)
         return max(1, -(-used//width))  # ceil division
 
     @staticmethod
@@ -1428,7 +1450,7 @@ class PreviewView:
                         up = f"\x1b[{rows - 1}A" if rows > 1 else ""
                         left = f"\x1b[{columns - 1}D" if columns > 1 else ""
                         raw = f"\x1b7{left}{up}{encoded}\x1b8"
-                        frags.append(("[ZeroWidthEscape]", raw))
+                        frags.append((ESCAPE_STYLE, raw))
                         frags.append((cell_style, " "))
                     else:
                         frags.append((cell_style, blank))
