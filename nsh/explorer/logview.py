@@ -212,16 +212,27 @@ class LogView:
     # -- action menu ----------------------------------------------------------
     def open_action_menu(self):
         h = self.current_hash()
-        if not h:
+        items = []
+        if h:
+            items += [
+                ("Checkout this commit", self.checkout),
+                ("Revert to this commit", self.revert_to),
+                ("Amend message (reword)", self.reword),
+                ("Squash to here", self.squash),
+                ("Interactive edit", self.interactive_rebase),
+                ("Tag this commit", self.tag),
+            ]
+        # sync with the remote: the same actions (and diverged-branch handling)
+        # as the explorer's Git menu; the log reloads once they finish
+        gs = getattr(self.app, "git_status", None)
+        if gs and gs.can_pull:
+            items.append(("Git: Pull", self.app.explorer.git_pull))
+        if gs and gs.can_push:
+            items.append(("Git: Push", self.app.explorer.git_push))
+        if not items:
             return
-        self.app.open_menu(f"Commit {h[:8]}", [
-            ("Checkout this commit", self.checkout),
-            ("Revert to this commit", self.revert_to),
-            ("Amend message (reword)", self.reword),
-            ("Squash to here", self.squash),
-            ("Interactive edit", self.interactive_rebase),
-            ("Tag this commit", self.tag),
-        ], at_cursor=True)
+        self.app.open_menu(f"Commit {h[:8]}" if h else "Git", items,
+                           at_cursor=True)
 
     def tag(self):
         """Nmae this commit. Lightweight tags only - one field, no message."""

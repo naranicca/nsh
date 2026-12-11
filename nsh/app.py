@@ -2536,6 +2536,8 @@ class NshApp:
             ex.git_status = await git.query(ex.cwd, self._child_directories(ex))
             ex._git_signature = ex._git_watch_signature(ex.entries)
         self.gitview.on_status_changed()
+        if self.mode == LOG:   # a pull/push/commit changes the history shown
+            self.logview.load()
         self.invalidate()
 
     # -- focus / overlays -----------------------------------------------------
