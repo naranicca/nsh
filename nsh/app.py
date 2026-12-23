@@ -534,6 +534,20 @@ class NshApp:
         if removed is not None:
             self.set_message(f"removed from queue: {removed}")
 
+    def _shell_ctrl_c(self):
+        """Clear the prompt first, or interrupt the active job if it is empty."""
+        mode = self.mode
+        shell = self.remote_shell if mode == REMOTE_SHELL else self.shell
+        if mode in (SHELL, REMOTE_SHELL) and shell.command_buffer.text:
+            shell.command_buffer.reset()
+            shell.command_window.horizontal_scroll = 0
+            return
+
+        if mode == REMOTE_SHELL:
+            shell.interrupt()
+        elif shell.runner.interrupt():
+            shell.append("^C")
+
     def shell_escape(self, remote=False):
         """Esc closes the shell; whatever was typed stays on the command line.
 
@@ -760,16 +774,7 @@ class NshApp:
 
         @kb.add("c-c", filter=~progress_open)
         def _(event):
-            # Ctrl-C stops the active session's command (and its children) but
-            # never quits nsh; with nothing running it just clears the input.
-            if self.mode == REMOTE_SHELL:
-                if not self.remote_shell.interrupt():
-                    self.remote_shell.command_buffer.reset()
-                return
-            if self.shell.runner.interrupt():
-                self.shell.append("^C")
-            elif self.mode == SHELL:
-                self.shell.command_buffer.reset()
+            self._shell_ctrl_c()
 
         paste_mode = Condition(
             lambda: self.mode in (SHELL, REMOTE_SHELL)

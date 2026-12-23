@@ -169,7 +169,7 @@ click a pane to focus it.
 | `Ctrl+N` | open Notes from Explorer, Git, shell, or System |
 | `Ctrl+G` | toggle Git mode |
 | `Ctrl+Q` | quit nsh |
-| `Ctrl+C` | interrupt the active local/SSH command; with no running shell command, clear its input |
+| `Ctrl+C` | clear typed input first; with an empty prompt, interrupt the running local command or active SSH file transfer |
 
 ### Explorer mode
 The action keys (everything below the navigation block) are remappable in
@@ -709,8 +709,9 @@ SFTP uploads and downloads run as visible SSH-shell jobs. Each selected item is
 queued separately, so the shell shows the source and destination, elapsed time,
 live progress bar, transferred/total size, transfer speed, completion or failure
 details, and subsequent transfers waiting above the
-prompt. `Ctrl+C` cancels the active transfer; queued transfers then continue in
-order. `Ctrl+Z` removes the last queued command or transfer without cancelling
+prompt. `Ctrl+C` clears typed input first. With an empty prompt it cancels the
+active transfer, and queued transfers then continue in order. `Ctrl+Z` removes
+the last queued command or transfer without cancelling
 the active one. The SSH shell initially shares the screen with the local/remote panes and
 grows with its output, maximizing only when the normal shell height limit is
 reached. FTP transfers retain the direct network-pane workflow because FTP has
