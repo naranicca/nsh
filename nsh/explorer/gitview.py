@@ -214,6 +214,14 @@ class GitView:
         revert_item = None
         commit_paths = tuple(e.path for e in self.entries
                              if e.path in self.selected)
+        resolve_target = cur
+        if self.selected:
+            resolve_target = (next((e for e in self.entries if e.path in self.selected), None)
+                              if len(self.selected) == 1 else None)
+        if resolve_target and resolve_target.code == "C":
+            root = getattr(gs, "root", None) or self.app.cwd
+            items.append(("Git: Resolve", lambda path=resolve_target.path:
+                          self.app.preview.open_resolver(path, root)))
         # file-specific actions (only when the cursor is on / there is a selection)
         if self.selected:
             target = f"{len(self.selected)} selected"

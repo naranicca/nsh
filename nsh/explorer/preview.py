@@ -11,9 +11,10 @@ import base64
 import hashlib
 import os
 import stat
-from types import SimpleNamespace
 import struct
+import tempfile
 from datetime import datetime
+from types import SimpleNamespace
 
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.formatted_text.utils import split_lines
@@ -221,6 +222,35 @@ def _sanitize(line: str) -> str:
     ).expandtabs(4)
 
 
+def _read_conflict(path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise OSError("only regular files support text conflict resolution")
+    content = path.read_bytes()
+    if b"\x00" in content:
+        raise OSError("binary conflict, resolve the file manually")
+    return content
+
+
+def _write_conflict(path, expected, updated):
+    """Only replace the file if it still matches the displayed snapshot."""
+    mode = path.lstat().st_mode
+    temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with temp:
+            temp.write(updated)
+        os.chmod(temp.name, stat.S_IMODE(mode))
+        if _read_conflict(path) != expected:
+            raise OSError("file changed, review the conflicts again")
+        os.replace(temp.name, path)
+    except OSError:
+        os.unlink(temp.name)
+        raise
+
+
+def _conflict_label(marker, size, fallback):
+    return _sanitize(marker[size:].decode("utf-8", "replace").strip()) or fallback
+
+
 class _PreviewScrollbar(Margin):
     """Scrollbar for the preview pane. The pane windows its own content when
     focused, so the built-in margin can't see the full length — this reads the
@@ -256,6 +286,9 @@ class _PreviewScrollbar(Margin):
 
 
 class PreviewView:
+    _resolver = None
+    _conflict_busy = False
+
     def __init__(self, app):
         self.app = app
         self._cache = {}
@@ -300,6 +333,8 @@ class PreviewView:
         Esc). The [+]/[-] zoom button in the header's top-right corner is handled
         here too (the control swallows per-fragment handlers)."""
         if self.app.consume_menu_click():
+            return
+        if self.resolving:
             return
         # the click column is a character index (not a display column), so test
         # against the button row's character count — the button is its last three
@@ -439,6 +474,8 @@ class PreviewView:
 
     def _current_identity(self):
         """A lightweight id of what's previewed, so scroll resets when it changes."""
+        if self.resolving:
+            return ("resolve", norm(self._resolver.path))
         if self.app.mode == "gitlog":
             return ("gitlog", self.app.logview.current_hash())
         if self.app.mode == "git":
@@ -471,7 +508,7 @@ class PreviewView:
         self._sb_total = len(lines)
         self._sb_view = height
         self._btn_chars = 0  # set by _line_with_button when the button is drawn
-        focused = self.app.preview_focused()
+        focused = self.resolving or self.app.preview_focused()
         # keep the leading title lines (filename / meta) pinned — every builder
         # emits them before the first blank line — and scroll only the body.
         hdr = 0
@@ -486,6 +523,9 @@ class PreviewView:
         if focused:
             hunk = self._current_hunk()
             if hunk is not None:
+                if self.resolving:
+                    sides = f" o  Ours ({hunk['upper']})    t  Theirs ({hunk['lower']})"
+                    header = [[("class:preview.header", cut_to_width(sides, width))]]
                 selected_style = self._selected_hunk_style(hunk)
                 for line_no in range(hunk["line"], min(hunk["end"], len(body))):
                     line = body[line_no]
@@ -499,7 +539,7 @@ class PreviewView:
                             (selected_style, " " * (width - used)))
         header_lines = []
         for i, ln in enumerate(header):
-            if i == 0:
+            if i == 0 and not self.resolving:
                 if focused:
                     ln = [((s + " class:preview.header.focus").strip(), t)
                           for s, t in ln]
@@ -568,11 +608,21 @@ class PreviewView:
 
         @kb.add("n")
         def _(event):
-            self.jump_hunk(1)
+            if self.has_conflict_hunk():
+                self.skip_conflict()
+            else:
+                self.jump_hunk(1)
 
         @kb.add("N")
         def _(event):
             self.jump_hunk(-1)
+
+        @kb.add("o")
+        @kb.add("t")
+        @kb.add("b")
+        def _(event):
+            if self.resolving:
+                self.accept_side({"o": "ours", "t": "theirs", "b": "both"}[event.data])
 
         # Enter picks a side on the selected conflict block. Only a conflict
         # offers a choice, so it stays inert on an ordinary diff hunk - those
@@ -614,13 +664,13 @@ class PreviewView:
         # Esc returns focus to the list; zoom is toggled only by its own key.
         @kb.add("escape")
         def _(event):
-            self.app.focus_active_list()
+            self.leave_resolver()
 
         # h/Shift+H step back to the list (the mirror of l/Shift+L stepping in).
         @kb.add("h")
         @kb.add("H")
         def _(event):
-            self.app.focus_active_list()
+            self.leave_resolver()
 
         # ':' opens the shell here too — the key is caught by whichever control
         # holds focus, so without this a ':' typed while the preview is focused
@@ -631,7 +681,8 @@ class PreviewView:
             try:
                 @kb.add(cmd_key)
                 def _(event):
-                    self.app.switch_mode("shell")
+                    if not self.resolving:
+                        self.app.switch_mode("shell")
             except Exception:  # noqa: BLE001 - bad key spec in nshrc; skip it
                 pass
 
@@ -644,6 +695,8 @@ class PreviewView:
         self._hunk_selection.clear()
 
     def _current_diff_key(self):
+        if self.resolving:
+            return self._git_key(self._resolver)
         if self.app.mode == "git":
             entry = self.app.gitview.current()
         elif self.app.mode == "explorer":
@@ -657,6 +710,8 @@ class PreviewView:
         return bool(self._diff_hunks.get(self._current_diff_key()))
 
     def jump_hunk(self, direction):
+        if direction and self._conflict_busy:
+            return False
         key = self._current_diff_key()
         hunks = self._diff_hunks.get(key, ())
         if not hunks:
@@ -666,9 +721,14 @@ class PreviewView:
         self._hunk_selection[key] = current
         hunk = hunks[current]
         start, end = hunk["line"], hunk.get("end", hunk["line"] + 1)
+        if hunk.get("kind") == "conflict":
+            # The first render of a newly opened file must keep this jump.
+            self._scroll_id = self._current_identity()
         # Leave a little context above a hunk when it fits in the viewport;
         # large hunks still start at the top so the whole block can be read.
-        if end - start < max(1, self._visible_height() - 2):
+        if self.resolving:
+            self._scroll = start
+        elif end - start < max(1, self._visible_height() - 2):
             self._scroll = max(0, start - 2)
         else:
             self._scroll = start
@@ -703,6 +763,9 @@ class PreviewView:
             self._undo_conflict(path)
             return
         hunk = self._current_hunk()
+        if self.resolving or (hunk and hunk.get("kind") == "conflict"):
+            self.app.set_message("no resolved conflict to restore")
+            return
         if hunk is None:
             self.app.set_message("no change to revert")
             return
@@ -732,6 +795,8 @@ class PreviewView:
         asyncio.ensure_future(do())
 
     def _current_preview_path(self):
+        if self.resolving:
+            return self._resolver.path
         if self.app.mode == "git":
             entry = self.app.gitview.current()
         elif self.app.mode == "explorer":
@@ -766,102 +831,181 @@ class PreviewView:
             self.focus()
         asyncio.ensure_future(do())
 
+    @property
+    def resolving(self):
+        return self._resolver is not None
+
+    def open_resolver(self, path, root):
+        """Pin the chosen file independently of list refreshes and pane layout."""
+        if self._conflict_busy:
+            return
+        self._resolver = SimpleNamespace(
+            path=path, rel=_sanitize(os.path.relpath(path, root).replace(os.sep, "/")),
+            code="C", git_cwd=root)
+        self.app.set_message("")
+        self.focus()
+        # Reuse a warm preview, or let _load_git position the first block.
+        key = self._current_diff_key()
+        if self._diff_hunks.get(key):
+            self._hunk_selection[key] = 0
+            self.jump_hunk(0)
+        else:
+            self._cache.pop(key, None)
+            self._git_text()
+
+    def leave_resolver(self):
+        if self.resolving:
+            self._resolver = None
+            self.app.set_message("")
+        self.app.focus_active_list()
+
+    def resolve_title(self):
+        key = self._current_diff_key()
+        hunks = self._diff_hunks.get(key, ())
+        if not hunks:
+            return self._resolver.rel
+        index = self._hunk_selection[key]
+        line = hunks[index]["line"] - 1
+        return f"Conflict {index + 1}/{len(hunks)} · line {line} · {self._resolver.rel}"
+
+    def skip_conflict(self):
+        if self._conflict_busy or not self.has_conflict_hunk():
+            return
+        if self.jump_hunk(1):
+            self.app.set_message("skipped")
+
+    def accept_side(self, choice):
+        hunk = self._current_hunk()
+        if hunk and hunk.get("kind") == "conflict":
+            return self._resolve_conflict(hunk, choice)
+
     def _open_conflict_menu(self, hunk):
+        if self._conflict_busy:
+            return
         self.app.open_menu("Resolve conflict", [
-            ("Accept ours", lambda: self._resolve_conflict(hunk, "ours")),
-            ("Accept theirs", lambda: self._resolve_conflict(hunk, "theirs")),
+            ("Accept ours (upper)", lambda: self._resolve_conflict(hunk, "ours")),
+            ("Accept theirs (lower)", lambda: self._resolve_conflict(hunk, "theirs")),
             ("Accept both", lambda: self._resolve_conflict(hunk, "both")),
-        ], on_close=self.focus)
+            ("Skip", self.skip_conflict),
+        ])
 
     def _resolve_conflict(self, hunk, choice):
-        self.focus()
+        if self._conflict_busy:
+            return
+        path, cwd = hunk["path"], hunk["cwd"]
+        key = self._current_diff_key()
+        if key not in self._hunk_selection or self._current_hunk() is not hunk:
+            self.app.set_message("conflict changed, review the file again")
+            return
+        index = self._hunk_selection[key]
+        owner = self.app.explorer
+        resolver = self._resolver
+        self._conflict_busy = True
 
         async def do():
             try:
-                content = await run_in_thread(hunk["path"].read_bytes)
-                if hunk["original"] not in content:
-                    self.app.set_message("conflict block changed; reload the preview")
+                index_info = await git.conflict_index(path, cwd)
+                if not index_info:
+                    self.app.set_message("file is no longer unmerged or index unavailable")
                     return
-                index_info = await git.conflict_index(hunk["path"], hunk["cwd"])
-                replacement = hunk[choice]
-                updated = content.replace(hunk["original"], replacement, 1)
-                await run_in_thread(hunk["path"].write_bytes, updated)
-                record = {**hunk, "replacement": replacement,
-                          "content_before": content, "content_after": updated,
-                          "index_info": index_info}
-                self._conflict_undo.setdefault(norm(hunk["path"]), []).append(record)
-                if self._has_conflict_block(updated):
-                    self.app.set_message(f"accepted {choice}")
+                content = hunk["content"]
+                offset = hunk["offset"]
+                updated = (content[:offset] + hunk[choice]
+                           + content[offset + len(hunk["original"]):])
+                remaining = await run_in_thread(self._has_conflict_block, updated)
+                head = None if remaining else await git.rev_of("HEAD", cwd)
+                operation = None if remaining else git.operation_in_progress(cwd)
+                await run_in_thread(_write_conflict, path, content, updated)
+                record = {"content_before": content, "content_after": updated,
+                          "cwd": cwd, "index_info": index_info, "index": index,
+                          "staged": False, "head": head, "operation": operation}
+                self._conflict_undo.setdefault(norm(path), []).append(record)
+                if remaining:
+                    message = f"accepted {choice}"
                 else:
-                    rc, out = await git.stage_resolved_file(hunk["path"], hunk["cwd"])
+                    rc, out = await git.stage_resolved_file(path, cwd)
+                    record["staged"] = rc == 0
                     if rc:
-                        self.app.set_message(
-                            "conflicts resolved but staging failed: " + out.strip())
+                        message = "staging failed: " + (out.strip() or "git add failed")
                     else:
-                        self.app.set_message(
-                            await self._finish_operation(hunk["cwd"]))
-                self.clear()
-                await self.app.refresh_git()
-                self.focus()
+                        message = "conflicts resolved and file staged"
+                await self._refresh_conflict(owner, resolver, path, index,
+                                             remaining, message)
             except OSError as exc:
                 self.app.set_message(f"cannot resolve conflict: {exc}")
-        asyncio.ensure_future(do())
+            finally:
+                self._conflict_busy = False
+        return asyncio.ensure_future(do())
 
-    async def _finish_operation(self, cwd):
-        """Commit the merge once the last conflicted file is staged.
-        
-        Staging the file that happened to hold the final block does not end the
-        operation - Git still sits mid-merge with MERGE_HEAD set, waiting for
-        the commit that concludes it. Make taht commit here and return the
-        status-bar message describing what happened."""
-        if await git.has_unmerged(cwd):
-            return "conflicts resolved and file staged"
-        operation = git.operation_in_progress(cwd)
-        if operation is None:  # nothing in flight (a lone conflicted file)
-            return "all conflicts resolved and file staged"
-        if operation not in git.COMMIT_FINISHES:
-            # a rebase carries on through its own sequencer, not a commit
-            return f"all conflicts resolved - continue the {operation}"
-        rc, out = await git.commit_pending_operation(cwd)
-        if rc:
-            detail = (out.strip().splitlines()[-1] if out.strip()
-                      else "git commit failed")
-            return f"all conflicts resolved but the commit failed: {detail}"
-        # The blocks can no longer be put back now that they are committed, so
-        # drop the undo history rather than let 'u' rewrite a finished merge.
-        self._conflict_undo.clear()
-        return f"all conflicts resolved - {operation} committed"
+    async def _refresh_conflict(self, owner, resolver, path, index, remaining, message):
+        if self.app.explorer is not owner:
+            return
+        self.clear()
+        await self.app.refresh_git()
+        if (self.app.explorer is not owner or self._resolver is not resolver
+                or not self.app.preview_focused()):
+            return
+        if resolver is None and self._current_preview_path() != path:
+            return
+        if not remaining:
+            if resolver is not None:
+                self.leave_resolver()
+        else:
+            # Removing a block shifts its successor into the same slot. At
+            # the end, wrap back to any blocks the user skipped.
+            key = self._current_diff_key()
+            if key is not None:
+                self._hunk_selection[key] = index
+                if not self.jump_hunk(0):
+                    self._text()
+        self.app.set_message(message)
 
     def _undo_conflict(self, path):
-        self.focus()
+        if self._conflict_busy:
+            return
         records = self._conflict_undo.get(norm(path), [])
         if not records:
             self.app.set_message("no resolved conflict to restore")
             return
         record = records[-1]
+        owner = self.app.explorer
+        resolver = self._resolver
+        self._conflict_busy = True
 
         async def do():
             try:
-                content = await run_in_thread(path.read_bytes)
-                if content != record["content_after"]:
-                    self.app.set_message("resolved block changed; cannot restore it")
-                    return
-                updated = record["content_before"]
-                await run_in_thread(path.write_bytes, updated)
-                if record["index_info"]:
-                    rc, out = await git.restore_conflict_index(
-                        path, record["cwd"], record["index_info"])
+                cwd = record["cwd"]
+                if record["staged"]:
+                    if (not record["head"] or await git.rev_of("HEAD", cwd) != record["head"]
+                            or git.operation_in_progress(cwd) != record["operation"]):
+                        records.clear()
+                        self.app.set_message("Git operation changed, cannot undo resolution")
+                        return
+                    rc, _ = await git.run_git(
+                        ["--literal-pathspecs", "diff", "--quiet", "--", str(path)], cwd)
                     if rc:
+                        self.app.set_message("staged file changed, cannot undo resolution")
+                        return
+                elif await git.conflict_index(path, cwd) != record["index_info"]:
+                    self.app.set_message("conflict index changed, cannot undo resolution")
+                    return
+                await run_in_thread(_write_conflict, path, record["content_after"],
+                                    record["content_before"])
+                if record["staged"]:
+                    rc, out = await git.restore_conflict_index(path, cwd, record["index_info"])
+                    if rc:
+                        await run_in_thread(_write_conflict, path, record["content_before"],
+                                            record["content_after"])
                         self.app.set_message("cannot restore conflict index: " + out.strip())
                         return
                 records.pop()
-                self.clear()
-                self.app.set_message("conflict block restored")
-                await self.app.refresh_git()
-                self.focus()
+                await self._refresh_conflict(owner, resolver, path, record["index"],
+                                             True, "conflict block restored")
             except OSError as exc:
                 self.app.set_message(f"cannot restore conflict: {exc}")
-        asyncio.ensure_future(do())
+            finally:
+                self._conflict_busy = False
+        return asyncio.ensure_future(do())
 
     def _key(self, entry):
         try:
@@ -875,7 +1019,7 @@ class PreviewView:
 
     def _current_entry_key(self):
         """Get the cache key for the currently visible entry, or None."""
-        if self.app.mode == "gitlog" or self.app.mode == "git":
+        if self.resolving or self.app.mode == "gitlog" or self.app.mode == "git":
             return None  # git modes don't support lazy load yet
         entry = self.app.explorer.current()
         if entry is None:
@@ -944,6 +1088,8 @@ class PreviewView:
 
     # -- reactive text --------------------------------------------------------
     def _text(self):
+        if self.resolving:
+            return self._git_text()
         if self.app.mode == "gitlog":
             return self._log_text()
         if self.app.mode == "git":
@@ -986,7 +1132,7 @@ class PreviewView:
 
     # -- git-mode diff preview ------------------------------------------------
     def _git_text(self):
-        entry = self.app.gitview.current()
+        entry = self._resolver or self.app.gitview.current()
         if entry is None:
             return [("class:preview.dim", " (no changes)")]
         key = self._git_key(entry)
@@ -1044,12 +1190,14 @@ class PreviewView:
             if entry.code == "?":  # untracked: git diff is empty, show the content
                 frags = await run_in_thread(self._build_untracked, entry)
             elif entry.code == "C":
-                cwd = getattr(entry, "git_cwd", self.app.cwd)
-                content = await run_in_thread(entry.path.read_bytes)
-                hunks, lines = self._parse_conflicts(content, entry, cwd)
+                cwd = (getattr(entry, "git_cwd", None)
+                       or getattr(self.app.git_status, "root", None) or self.app.cwd)
+                hunks, frags = await run_in_thread(self._read_conflicts, entry, cwd)
                 self._diff_hunks[key] = hunks
-                self._hunk_selection[key] = 0
-                frags = self._build_conflicts(entry, lines)
+                self._hunk_selection.setdefault(key, 0)
+                if ((self.resolving or self.app.preview_focused())
+                        and key == self._current_diff_key()):
+                    self.jump_hunk(0)
             else:
                 cwd = getattr(entry, "git_cwd", self.app.cwd)
                 (unstaged, staged), (unstaged_zero, staged_zero) = await asyncio.gather(
@@ -1064,6 +1212,14 @@ class PreviewView:
         self._cache[key] = frags
         self._inflight.discard(key)
         self.app.invalidate()
+
+    def _read_conflicts(self, entry, cwd):
+        content = _read_conflict(entry.path)
+        hunks, lines = self._parse_conflicts(content, entry, cwd)
+        if not hunks:
+            return [], self._diff_header(entry) + [
+                ("class:preview.dim", " No complete text conflicts. Check the file before staging.\n")]
+        return hunks, self._build_conflicts(entry, lines)
 
     @staticmethod
     def _has_conflict_block(content):
@@ -1084,19 +1240,29 @@ class PreviewView:
         raw_lines = content.splitlines(keepends=True)
         hunks = []
         i = 0
+        offset = 0
         while i < len(raw_lines):
             if not raw_lines[i].startswith(b"<<<<<<<"):
+                offset += len(raw_lines[i])
                 i += 1
                 continue
             start = i
+            marker_size = len(raw_lines[i]) - len(raw_lines[i].lstrip(b"<"))
             middle = base = end = None
             i += 1
             while i < len(raw_lines):
-                if raw_lines[i].startswith(b"|||||||") and base is None:
+                line = raw_lines[i].rstrip(b"\r\n")
+                if line.startswith(b"<<<<<<<"):
+                    break  # nested or malformed marker, never combine two blocks
+                if line.startswith(b"|" * marker_size):
+                    if base is not None or middle is not None:
+                        break
                     base = i
-                elif raw_lines[i].startswith(b"======="):
+                elif line == b"=" * marker_size:
+                    if middle is not None:
+                        break
                     middle = i
-                elif raw_lines[i].startswith(b">>>>>>>"):
+                elif line.startswith(b">" * marker_size):
                     end = i
                     break
                 i += 1
@@ -1111,9 +1277,13 @@ class PreviewView:
                 "line": start + 2, "end": end + 3,
                 "kind": "conflict", "staged": False,
                 "path": entry.path, "cwd": cwd, "name": entry.rel,
+                "upper": _conflict_label(raw_lines[start], marker_size, "upper"),
+                "lower": _conflict_label(raw_lines[end], marker_size, "lower"),
+                "offset": offset, "content": content,
                 "original": original, "ours": ours, "theirs": theirs,
                 "both": ours + theirs,
             })
+            offset += len(original)
             i = end + 1
         display = [line.decode("utf-8", "replace").rstrip("\r\n")
                    for line in raw_lines]

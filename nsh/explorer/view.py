@@ -1484,6 +1484,15 @@ class ExplorerView:
             ("New file", self.new_file),
             (SEPARATOR, None),
         ]
+        # Aggregate directory markers are not resolvable. A file in an
+        # expanded child repository needs its own repository root.
+        if len(self.selected) == 1 and self.app.git_status:
+            path = next(iter(self.selected))
+            context = self.app.git_status.direct_file_context(path)
+            if (context and context[0] == "C"
+                    and not (cur and cur.path == path and cur.is_dir)):
+                items.append(("Git: Resolve", lambda path=path, root=context[1]:
+                              self.app.preview.open_resolver(path, root)))
         if self.app.git_status and self.app.git_status.is_repo:
             gs = self.app.git_status
             code = gs.code_for(cur.path) if cur else None

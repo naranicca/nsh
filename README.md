@@ -438,9 +438,9 @@ Image files render inline on iTerm2 using its native image protocol, and on
 Windows Terminal 1.22 or newer using Sixel when Pillow is installed
 (`pip install "nsh[images]"`). On unsupported terminals (or without Pillow for
 Sixel), the preview keeps showing image metadata.
-With focus in a Git diff preview, `Up`/`Down` jump between contiguous `-`/`+`
+With focus in a Git diff preview, `n`/`N` jump between contiguous `-`/`+`
 change blocks and `u` reverts only the current block after confirmation;
-`s` stages or unstages only that block, and `j`/`k` move between change blocks
+`s` stages or unstages only that block, and `j`/`k` scroll one line at a time
 just like the arrow keys. The current block
 has a soft gray background,
 configurable as
@@ -450,10 +450,26 @@ Files with both kinds of changes show separate **Unstaged changes** and
 **Staged changes** sections; change navigation and `s` continue across both.
 Selected staged blocks use a separate soft-green background configured as
 `preview-hunk-staged-selected`, while unstaged blocks retain the gray background.
-For an unmerged file, the same navigation selects one `<<<<<<<` / `>>>>>>>`
-conflict block. Press `s` to accept ours, theirs, or both from a menu. Resolving
-the last block stages the file; `u` restores the most recently resolved block
-and its unmerged Git index state.
+
+On a conflicted file in Explorer or Git mode, choose **Tab → Git: Resolve**.
+The file opens full-screen at its first text conflict. The title shows the
+current block, remaining count and line number. Use the labels from the file
+to identify each side, especially during a rebase.
+
+| Key | Action |
+| --- | --- |
+| `o` / `t` | Keep ours (upper block) / theirs (lower block) |
+| `b` | Keep both, ours first |
+| `n` / `N` | Skip to the next conflict / go to the previous conflict |
+| `Enter`, `Tab` or `s` | Open the same choices in a menu, also available in the regular preview |
+| `u` | Undo the last resolution for this file |
+| `Esc` | Return to the list, keeping choices already applied |
+
+Each choice updates the working file immediately and advances to the next
+conflict, wrapping back to skipped blocks. Skipped blocks keep their markers.
+Resolving the last block runs `git add` for this file only. Use **Git: Continue**
+to finish the merge or resume a rebase when ready. Binary and markerless
+conflicts require manual review and staging.
 
 Picking a branch opens a per-branch menu (Checkout, **Browse**, Delete). **Browse**
 pops a small centered dialog listing that branch's files without checking it out:

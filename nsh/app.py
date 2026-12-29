@@ -492,7 +492,7 @@ class NshApp:
             pass
         tab_mode = Condition(
             lambda: self.mode in (EXPLORER, SHELL, GIT, LOG, NETWORK, REMOTE_SHELL, "grep")
-            and not self._overlay_active())
+            and not self.preview.resolving and not self._overlay_active())
 
         def add(key, filt, handler, eager=False):
             if not key:
@@ -523,7 +523,8 @@ class NshApp:
         # screen — the explorer (single + two-pane), git and log views. Guarded
         # against firing while a menu/dialog is up.
         zoom_mode = Condition(
-            lambda: self.mode in (EXPLORER, GIT, LOG, "grep") and not self._overlay_active())
+            lambda: self.mode in (EXPLORER, GIT, LOG, "grep")
+            and not self.preview.resolving and not self._overlay_active())
         add(self.keys.get("zoom"), zoom_mode, self.toggle_zoom)
         return kb
 
@@ -713,7 +714,7 @@ class NshApp:
         connect_open = Condition(lambda: self.connect_dialog.active)
         overlay_open = (confirm_open | choice_open | menu_open | dialog_open | about_open
                         | find_open | chmod_open | progress_open | bulk_open
-                        | connect_open)
+                        | connect_open | Condition(lambda: self.preview.resolving))
 
         kb = KeyBindings()
 
@@ -841,11 +842,11 @@ class NshApp:
 
         grep_mode = Condition(lambda: self.mode == "grep")
 
-        @kb.add("escape", "left", filter=explorer_mode | git_mode | log_mode | grep_mode)
+        @kb.add("escape", "left", filter=~overlay_open & (explorer_mode | git_mode | log_mode | grep_mode))
         def _(event):
             self.shells.prev()
 
-        @kb.add("escape", "right", filter=explorer_mode | git_mode | log_mode | grep_mode)
+        @kb.add("escape", "right", filter=~overlay_open & (explorer_mode | git_mode | log_mode | grep_mode))
         def _(event):
             self.shells.next()
 
@@ -1077,6 +1078,8 @@ class NshApp:
             self._shell_peek,
         ])
         def _body():
+            if self.preview.resolving:
+                return self.preview.window
             if self.mode == "grep":
                 return self.grepview.container
             if self.mode == SEARCH:
@@ -1139,6 +1142,7 @@ class NshApp:
                     ConditionalContainer(
                         self.shells.overview_bar,
                         filter=Condition(lambda: self.mode != SHELL
+                                         and not self.preview.resolving
                                          and self.shells.has_open_shell()),
                     ),
                     Window(FormattedTextControl(self._status_text), height=1,
@@ -1345,6 +1349,10 @@ class NshApp:
         tint = self.menu.active and not self._menu_at_cursor
         name_style = "class:menu.title" if tint else "class:titlebar.name"
         clock = [("class:titlebar.clock", f" {datetime.now().strftime('%H:%M:%S')} ")]
+        if self.preview.resolving:
+            return self._fill_with_right(
+                [(name_style, " nsh|resolve "), ("class:titlebar.path", self.preview.resolve_title())],
+                "class:titlebar", clock)
         if self._network_split_on_screen():
             try:
                 total = get_app().output.get_size().columns
@@ -1475,7 +1483,17 @@ class NshApp:
         # hint clickable in the status bar. Directional / typing hints (arrows,
         # PgUp/PgDn, "type", history) have no single action, so they stay inert.
         ex = self.explorer
-        if self.preview_focused() and self.mode in (EXPLORER, GIT, LOG):
+        if self.preview.resolving:
+            hints = [
+                ("o", "ours", lambda: self.preview.accept_side("ours")),
+                ("t", "theirs", lambda: self.preview.accept_side("theirs")),
+                ("b", "both", lambda: self.preview.accept_side("both")),
+                ("n", "skip", self.preview.skip_conflict),
+                ("N", "prev", lambda: self.preview.jump_hunk(-1)),
+                ("u", "undo", self.preview.confirm_revert_hunk),
+                ("Esc", "list", self.preview.leave_resolver),
+            ]
+        elif self.preview_focused() and self.mode in (EXPLORER, GIT, LOG):
             # the preview pane holds the focus: it scrolls with the arrows; Esc
             # (or a click) returns to the list — the pane keys now switch tabs
             hints = [
@@ -1631,7 +1649,7 @@ class NshApp:
         # saved notes — ahead of the message and the shortcut hints; clicking it
         # opens notes (like Ctrl+N)
         note_count = len(self.notesview.notes)
-        if note_count > 0:
+        if note_count > 0 and not self.preview.resolving:
             segs.append(("class:statusbar.notes", f" ■ {note_count} ",
                          self._hint_click(self.open_notes)))
         # how many commands are waiting in this tab's queue (shell mode only); the
@@ -2787,7 +2805,7 @@ class NshApp:
         rest of the title bar is inert. With a menu open the click dismisses it."""
         if self.consume_menu_click():
             return
-        if self._overlay_active():
+        if self.preview.resolving or self._overlay_active():
             return  # a dialog is up: leave the title inert
         if mouse_event.position.x < text_width(self._name_label()):
             self.open_nsh_menu()

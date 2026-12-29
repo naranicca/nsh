@@ -588,27 +588,12 @@ async def stage_hunk(patch, cwd, staged=False):
 async def conflict_index(path, cwd):
     """Capture the unmerged index stages so a resolved block can be undone."""
     rc, out = await run_git(
-        ["ls-files", "-u", "--", str(path)], cwd)
+        ["--literal-pathspecs", "ls-files", "-u", "--full-name", "--", str(path)], cwd)
     return out if rc == 0 else ""
 
 
 async def stage_resolved_file(path, cwd):
-    return await run_git(["add", "--", str(path)], cwd)
-
-
-# Operations that a plain ``git commit`` concludes. A rebase is deliberately
-# absent: it is driven by its own sequencer and needs ``git rebase --continue``.
-COMMIT_FINISHES = frozenset({"merge", "cherry-pick", "revert"})
-
-
-async def has_unmerged(cwd):
-    """Whether any path in the repository is still unmerged.
-
-    Resolving the last block of *one* file does not end the operation - other
-    conflicted files may remain, so ask the index rather than assuming.
-    """
-    rc, out = await run_git(["ls-files", "--unmerged"], cwd)
-    return bool(rc == 0 and out.strip())
+    return await run_git(["--literal-pathspecs", "add", "--", str(path)], cwd)
 
 
 def operation_in_progress(directory):
@@ -617,18 +602,15 @@ def operation_in_progress(directory):
     return _operation_in_progress(layout[1]) if layout is not None else None
 
 
-async def commit_pending_operation(cwd):
-    """Conclude a mertge / checrry-pick / reveret with the message Git prepared."""
-    return await run_git(["commit", "--no-edit"], cwd)
-
-
 async def restore_conflict_index(path, cwd, index_info):
     """Replace a stage-0 entry with its saved stage 1/2/3 conflict entries."""
-    rc, out = await run_git(["update-index", "--force-remove", "--", str(path)], cwd)
-    if rc:
-        return rc, out
+    # Apply the removal and saved stages in one index transaction. Reuse
+    # Git's quoted root-relative path and object ID width (SHA-1 or SHA-256).
+    fields, name = index_info.splitlines()[0].split("\t", 1)
+    zeros = "0" * len(fields.split()[1])
+    remove = f"0 {zeros}\t{name}\n"
     return await run_git(
-        ["update-index", "--index-info"], cwd, input_data=index_info)
+        ["update-index", "--index-info"], cwd, input_data=remove + index_info)
 
 
 async def add_paths(paths, cwd):
